@@ -1,8 +1,8 @@
 #  Delivery Checklist — Day 12 Lab Submission
 
-> **Student Name:** _________________________  
-> **Student ID:** _________________________  
-> **Date:** _________________________
+> **Student Name:** Mai Tấn Thành  
+> **Student ID:** 2A202600127  
+> **Date:** 17/4/2026
 
 ---
 
@@ -188,7 +188,7 @@ done
 **Submit your GitHub repository URL:**
 
 ```
-https://github.com/your-username/day12-agent-deployment
+https://github.com/xandrosworld/2A202600127-MaiTanThanh-Day12
 ```
 
 **Deadline:** 17/4/2026

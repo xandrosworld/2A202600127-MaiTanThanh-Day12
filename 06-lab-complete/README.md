@@ -1,100 +1,116 @@
-# Lab 12 — Complete Production Agent
+# Lab 12 Complete Production Agent
 
-Kết hợp TẤT CẢ những gì đã học trong 1 project hoàn chỉnh.
+This folder contains a production-oriented FastAPI agent that combines the Day 12 topics in one project:
 
-## Checklist Deliverable
+- 12-factor configuration with environment variables
+- API key authentication
+- rate limiting
+- monthly cost guard
+- health and readiness probes
+- graceful shutdown hooks
+- stateless session storage with Redis fallback
+- Docker multi-stage build
+- Docker Compose stack with Redis and Nginx
 
-- [x] Dockerfile (multi-stage, < 500 MB)
-- [x] docker-compose.yml (agent + redis)
-- [x] .dockerignore
-- [x] Health check endpoint (`GET /health`)
-- [x] Readiness endpoint (`GET /ready`)
-- [x] API Key authentication
-- [x] Rate limiting
-- [x] Cost guard
-- [x] Config từ environment variables
-- [x] Structured logging
-- [x] Graceful shutdown
-- [x] Public URL ready (Railway / Render config)
+## Project Structure
 
----
-
-## Cấu Trúc
-
-```
+```text
 06-lab-complete/
-├── app/
-│   ├── main.py         # Entry point — kết hợp tất cả
-│   ├── config.py       # 12-factor config
-│   ├── auth.py         # API Key + JWT
-│   ├── rate_limiter.py # Rate limiting
-│   └── cost_guard.py   # Budget protection
-├── Dockerfile          # Multi-stage, production-ready
-├── docker-compose.yml  # Full stack
-├── railway.toml        # Deploy Railway
-├── render.yaml         # Deploy Render
-├── .env.example        # Template
-├── .dockerignore
-└── requirements.txt
+|-- app/
+|   |-- main.py
+|   |-- config.py
+|   |-- auth.py
+|   |-- rate_limiter.py
+|   |-- cost_guard.py
+|   `-- session_store.py
+|-- utils/
+|   `-- mock_llm.py
+|-- Dockerfile
+|-- docker-compose.yml
+|-- nginx.conf
+|-- .env.example
+|-- railway.toml
+|-- render.yaml
+`-- check_production_ready.py
 ```
 
----
+## Local Python Run
 
-## Chạy Local
+1. Create `.env` from `.env.example`.
+2. Install dependencies:
 
 ```bash
-# 1. Setup
-cp .env.example .env
+pip install -r requirements.txt
+```
 
-# 2. Chạy với Docker Compose
-docker compose up
+3. Start the app. `app/config.py` loads `.env` automatically:
 
-# 3. Test
+```bash
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+4. Test it:
+
+```bash
+curl http://localhost:8000/health
+
+curl -X POST http://localhost:8000/ask \
+  -H "X-API-Key: dev-key-change-me-in-production" \
+  -H "Content-Type: application/json" \
+  -d "{\"user_id\":\"demo\",\"question\":\"What is Docker?\"}"
+```
+
+## Docker Compose Run
+
+```bash
+copy .env.example .env
+docker compose up --build
+```
+
+Services:
+
+- `nginx` exposes port `80`
+- `agent` runs the FastAPI app
+- `redis` stores shared rate-limit, budget, and session state
+
+Test through Nginx:
+
+```bash
 curl http://localhost/health
-
-# 4. Lấy API key từ .env, test endpoint
-API_KEY=$(grep AGENT_API_KEY .env | cut -d= -f2)
-curl -H "X-API-Key: $API_KEY" \
-     -X POST http://localhost/ask \
-     -H "Content-Type: application/json" \
-     -d '{"question": "What is deployment?"}'
+curl -X POST http://localhost/ask \
+  -H "X-API-Key: dev-key-change-me-in-production" \
+  -H "Content-Type: application/json" \
+  -d "{\"user_id\":\"demo\",\"question\":\"Explain Redis\"}"
 ```
 
----
+## Deployment
 
-## Deploy Railway (< 5 phút)
+- `railway.toml` is ready for Railway.
+- `render.yaml` is aligned with the final project settings.
+- You still need to set real secret values for:
+  - `AGENT_API_KEY`
+  - `JWT_SECRET`
+  - `REDIS_URL` in production, because the final project is required to stay stateless across instances
+  - `OPENAI_API_KEY` if you want a real model instead of the mock
 
-```bash
-# Cài Railway CLI
-npm i -g @railway/cli
+## Validation
 
-# Login và deploy
-railway login
-railway init
-railway variables set OPENAI_API_KEY=sk-...
-railway variables set AGENT_API_KEY=your-secret-key
-railway up
-
-# Nhận public URL!
-railway domain
-```
-
----
-
-## Deploy Render
-
-1. Push repo lên GitHub
-2. Render Dashboard → New → Blueprint
-3. Connect repo → Render đọc `render.yaml`
-4. Set secrets: `OPENAI_API_KEY`, `AGENT_API_KEY`
-5. Deploy → Nhận URL!
-
----
-
-## Kiểm Tra Production Readiness
+Run:
 
 ```bash
 python check_production_ready.py
 ```
 
-Script này kiểm tra tất cả items trong checklist và báo cáo những gì còn thiếu.
+Local Docker validation already completed on this machine:
+
+- image size: `284 MB`
+- `/health` via Nginx: `200`
+- `/ask` without API key: `401`
+- `/ask` with API key: `200`
+- `/sessions/{session_id}` with API key: `200`
+- rate limit: first 10 requests accepted, next request returned `429`
+- scaling check with `--scale agent=3`: requests were served by multiple instances while session history stayed in Redis
+
+## Known Environment Blockers
+
+- No Railway/Render login has been provided, so the public URL and screenshots are still pending deployment.

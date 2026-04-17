@@ -1,125 +1,83 @@
-"""
-Production AI Agent — Kết hợp tất cả Day 12 concepts
-
-Checklist:
-  ✅ Config từ environment (12-factor)
-  ✅ Structured JSON logging
-  ✅ API Key authentication
-  ✅ Rate limiting
-  ✅ Cost guard
-  ✅ Input validation (Pydantic)
-  ✅ Health check + Readiness probe
-  ✅ Graceful shutdown
-  ✅ Security headers
-  ✅ CORS
-  ✅ Error handling
-"""
-import os
-import time
-import signal
-import logging
+"""Production-ready Day 12 agent combining security, reliability, and stateless state."""
+import hashlib
 import json
-from datetime import datetime, timezone
-from collections import defaultdict, deque
+import logging
+import signal
+import time
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException, Security, Depends, Request, Response
-from fastapi.security.api_key import APIKeyHeader
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
 
+from app.auth import verify_api_key
 from app.config import settings
-
-# Mock LLM (thay bằng OpenAI/Anthropic khi có API key)
+from app.cost_guard import cost_guard
+from app.rate_limiter import rate_limiter
+from app.session_store import session_store
 from utils.mock_llm import ask as llm_ask
 
-# ─────────────────────────────────────────────────────────
-# Logging — JSON structured
-# ─────────────────────────────────────────────────────────
 logging.basicConfig(
-    level=logging.DEBUG if settings.debug else logging.INFO,
-    format='{"ts":"%(asctime)s","lvl":"%(levelname)s","msg":"%(message)s"}',
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(message)s",
 )
 logger = logging.getLogger(__name__)
 
 START_TIME = time.time()
-_is_ready = False
-_request_count = 0
-_error_count = 0
+IS_READY = False
+IN_FLIGHT = 0
+REQUEST_COUNT = 0
+ERROR_COUNT = 0
+INSTANCE_ID = f"agent-{uuid.uuid4().hex[:8]}"
 
-# ─────────────────────────────────────────────────────────
-# Simple In-memory Rate Limiter
-# ─────────────────────────────────────────────────────────
-_rate_windows: dict[str, deque] = defaultdict(deque)
 
-def check_rate_limit(key: str):
-    now = time.time()
-    window = _rate_windows[key]
-    while window and window[0] < now - 60:
-        window.popleft()
-    if len(window) >= settings.rate_limit_per_minute:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded: {settings.rate_limit_per_minute} req/min",
-            headers={"Retry-After": "60"},
-        )
-    window.append(now)
+def log_event(level: int, event: str, **fields) -> None:
+    payload = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "level": logging.getLevelName(level),
+        "event": event,
+        **fields,
+    }
+    logger.log(level, json.dumps(payload))
 
-# ─────────────────────────────────────────────────────────
-# Simple Cost Guard
-# ─────────────────────────────────────────────────────────
-_daily_cost = 0.0
-_cost_reset_day = time.strftime("%Y-%m-%d")
 
-def check_and_record_cost(input_tokens: int, output_tokens: int):
-    global _daily_cost, _cost_reset_day
-    today = time.strftime("%Y-%m-%d")
-    if today != _cost_reset_day:
-        _daily_cost = 0.0
-        _cost_reset_day = today
-    if _daily_cost >= settings.daily_budget_usd:
-        raise HTTPException(503, "Daily budget exhausted. Try tomorrow.")
-    cost = (input_tokens / 1000) * 0.00015 + (output_tokens / 1000) * 0.0006
-    _daily_cost += cost
+class AskRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=100)
+    question: str = Field(..., min_length=1, max_length=2000)
+    session_id: str | None = Field(default=None, max_length=128)
 
-# ─────────────────────────────────────────────────────────
-# Auth
-# ─────────────────────────────────────────────────────────
-api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
-def verify_api_key(api_key: str = Security(api_key_header)) -> str:
-    if not api_key or api_key != settings.agent_api_key:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or missing API key. Include header: X-API-Key: <key>",
-        )
-    return api_key
+class AskResponse(BaseModel):
+    user_id: str
+    session_id: str
+    answer: str
+    model: str
+    served_by: str
+    storage: str
+    timestamp: str
 
-# ─────────────────────────────────────────────────────────
-# Lifespan
-# ─────────────────────────────────────────────────────────
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _is_ready
-    logger.info(json.dumps({
-        "event": "startup",
-        "app": settings.app_name,
-        "version": settings.app_version,
-        "environment": settings.environment,
-    }))
-    time.sleep(0.1)  # simulate init
-    _is_ready = True
-    logger.info(json.dumps({"event": "ready"}))
-
+    global IS_READY
+    log_event(
+        logging.INFO,
+        "startup",
+        app=settings.app_name,
+        version=settings.app_version,
+        environment=settings.environment,
+        instance_id=INSTANCE_ID,
+    )
+    time.sleep(0.1)
+    IS_READY = True
     yield
+    IS_READY = False
+    log_event(logging.INFO, "shutdown", in_flight_requests=IN_FLIGHT)
 
-    _is_ready = False
-    logger.info(json.dumps({"event": "shutdown"}))
 
-# ─────────────────────────────────────────────────────────
-# App
-# ─────────────────────────────────────────────────────────
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
@@ -130,51 +88,42 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.allowed_origins,
-    allow_methods=["GET", "POST"],
+    allow_origins=settings.allowed_origins or ["*"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
+
 @app.middleware("http")
 async def request_middleware(request: Request, call_next):
-    global _request_count, _error_count
+    global IN_FLIGHT, REQUEST_COUNT, ERROR_COUNT
     start = time.time()
-    _request_count += 1
+    REQUEST_COUNT += 1
+    IN_FLIGHT += 1
     try:
         response: Response = await call_next(request)
-        # Security headers
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers.pop("server", None)
-        duration = round((time.time() - start) * 1000, 1)
-        logger.info(json.dumps({
-            "event": "request",
-            "method": request.method,
-            "path": request.url.path,
-            "status": response.status_code,
-            "ms": duration,
-        }))
-        return response
-    except Exception as e:
-        _error_count += 1
+    except Exception:
+        ERROR_COUNT += 1
+        IN_FLIGHT -= 1
         raise
 
-# ─────────────────────────────────────────────────────────
-# Models
-# ─────────────────────────────────────────────────────────
-class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1, max_length=2000,
-                          description="Your question for the agent")
+    IN_FLIGHT -= 1
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Instance-Id"] = INSTANCE_ID
+    if "server" in response.headers:
+        del response.headers["server"]
 
-class AskResponse(BaseModel):
-    question: str
-    answer: str
-    model: str
-    timestamp: str
+    log_event(
+        logging.INFO,
+        "request",
+        method=request.method,
+        path=request.url.path,
+        status=response.status_code,
+        ms=round((time.time() - start) * 1000, 1),
+    )
+    return response
 
-# ─────────────────────────────────────────────────────────
-# Endpoints
-# ─────────────────────────────────────────────────────────
 
 @app.get("/", tags=["Info"])
 def root():
@@ -182,11 +131,8 @@ def root():
         "app": settings.app_name,
         "version": settings.app_version,
         "environment": settings.environment,
-        "endpoints": {
-            "ask": "POST /ask (requires X-API-Key)",
-            "health": "GET /health",
-            "ready": "GET /ready",
-        },
+        "instance_id": INSTANCE_ID,
+        "storage": session_store.storage_mode,
     }
 
 
@@ -194,88 +140,117 @@ def root():
 async def ask_agent(
     body: AskRequest,
     request: Request,
-    _key: str = Depends(verify_api_key),
+    _api_key: str = Depends(verify_api_key),
 ):
-    """
-    Send a question to the AI agent.
+    if not IS_READY:
+        raise HTTPException(status_code=503, detail="Agent not ready")
 
-    **Authentication:** Include header `X-API-Key: <your-key>`
-    """
-    # Rate limit per API key
-    check_rate_limit(_key[:8])  # use first 8 chars as key bucket
-
-    # Budget check
-    input_tokens = len(body.question.split()) * 2
-    check_and_record_cost(input_tokens, 0)
-
-    logger.info(json.dumps({
-        "event": "agent_call",
-        "q_len": len(body.question),
-        "client": str(request.client.host) if request.client else "unknown",
-    }))
+    rate_bucket = hashlib.sha256(body.user_id.encode("utf-8")).hexdigest()[:16]
+    rate_info = rate_limiter.check(rate_bucket)
+    session_id = body.session_id or session_store.create_session()
+    session_store.append_message(session_id, "user", body.question)
 
     answer = llm_ask(body.question)
+    session = session_store.append_message(session_id, "assistant", answer)
 
-    output_tokens = len(answer.split()) * 2
-    check_and_record_cost(0, output_tokens)
+    input_tokens = max(len(body.question.split()) * 2, 1)
+    output_tokens = max(len(answer.split()) * 2, 1)
+    usage = cost_guard.record_usage(body.user_id, input_tokens, output_tokens)
+
+    log_event(
+        logging.INFO,
+        "agent_call",
+        user_id=body.user_id,
+        session_id=session_id,
+        question_length=len(body.question),
+        history_size=len(session.get("history", [])),
+        remaining_requests=rate_info["remaining"],
+        monthly_cost_usd=round(usage.total_cost_usd, 6),
+        client_ip=request.client.host if request.client else "unknown",
+    )
 
     return AskResponse(
-        question=body.question,
+        user_id=body.user_id,
+        session_id=session_id,
         answer=answer,
         model=settings.llm_model,
+        served_by=INSTANCE_ID,
+        storage=session_store.storage_mode,
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
 
 
+@app.get("/sessions/{session_id}", tags=["Agent"])
+def get_session(session_id: str, _api_key: str = Depends(verify_api_key)):
+    session = session_store.load(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found or expired")
+    return {
+        "session_id": session_id,
+        "messages": session.get("history", []),
+        "message_count": len(session.get("history", [])),
+        "storage": session_store.storage_mode,
+    }
+
+
+@app.delete("/sessions/{session_id}", tags=["Agent"])
+def delete_session(session_id: str, _api_key: str = Depends(verify_api_key)):
+    session_store.delete(session_id)
+    return {"deleted": session_id}
+
+
+@app.get("/usage/{user_id}", tags=["Operations"])
+def get_usage(user_id: str, _api_key: str = Depends(verify_api_key)):
+    return cost_guard.get_usage(user_id)
+
+
 @app.get("/health", tags=["Operations"])
 def health():
-    """Liveness probe. Platform restarts container if this fails."""
-    status = "ok"
-    checks = {"llm": "mock" if not settings.openai_api_key else "openai"}
     return {
-        "status": status,
+        "status": "ok",
         "version": settings.app_version,
         "environment": settings.environment,
+        "instance_id": INSTANCE_ID,
         "uptime_seconds": round(time.time() - START_TIME, 1),
-        "total_requests": _request_count,
-        "checks": checks,
+        "storage": {
+            "sessions": session_store.storage_mode,
+            "rate_limit": rate_limiter.storage_mode,
+            "cost_guard": cost_guard.storage_mode,
+        },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @app.get("/ready", tags=["Operations"])
 def ready():
-    """Readiness probe. Load balancer stops routing here if not ready."""
-    if not _is_ready:
-        raise HTTPException(503, "Not ready")
-    return {"ready": True}
+    if not IS_READY:
+        raise HTTPException(status_code=503, detail="Agent not ready")
+    return {"ready": True, "instance_id": INSTANCE_ID, "in_flight_requests": IN_FLIGHT}
 
 
 @app.get("/metrics", tags=["Operations"])
-def metrics(_key: str = Depends(verify_api_key)):
-    """Basic metrics (protected)."""
+def metrics(_api_key: str = Depends(verify_api_key)):
     return {
         "uptime_seconds": round(time.time() - START_TIME, 1),
-        "total_requests": _request_count,
-        "error_count": _error_count,
-        "daily_cost_usd": round(_daily_cost, 4),
-        "daily_budget_usd": settings.daily_budget_usd,
-        "budget_used_pct": round(_daily_cost / settings.daily_budget_usd * 100, 1),
+        "request_count": REQUEST_COUNT,
+        "error_count": ERROR_COUNT,
+        "in_flight_requests": IN_FLIGHT,
+        "session_storage": session_store.storage_mode,
+        "rate_limit_storage": rate_limiter.storage_mode,
+        "cost_guard_storage": cost_guard.storage_mode,
+        "monthly_budget_usd": settings.monthly_budget_usd,
     }
 
 
-# ─────────────────────────────────────────────────────────
-# Graceful Shutdown
-# ─────────────────────────────────────────────────────────
 def _handle_signal(signum, _frame):
-    logger.info(json.dumps({"event": "signal", "signum": signum}))
+    log_event(logging.INFO, "signal", signum=signum)
+
 
 signal.signal(signal.SIGTERM, _handle_signal)
+signal.signal(signal.SIGINT, _handle_signal)
 
 
 if __name__ == "__main__":
-    logger.info(f"Starting {settings.app_name} on {settings.host}:{settings.port}")
-    logger.info(f"API Key: {settings.agent_api_key[:4]}****")
     uvicorn.run(
         "app.main:app",
         host=settings.host,
