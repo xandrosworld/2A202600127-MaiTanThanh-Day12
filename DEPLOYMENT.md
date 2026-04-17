@@ -6,10 +6,10 @@
 **Repository:** https://github.com/xandrosworld/2A202600127-MaiTanThanh-Day12
 
 ## Public URL
-Pending deployment. Fill this after Railway or Render finishes successfully.
+https://2a202600127-maitanthanh-day12-production.up.railway.app
 
 ## Platform
-Pending deployment. Recommended first option: Railway or Render.
+Railway
 
 ## Ready Configuration Files
 - `06-lab-complete/railway.toml`
@@ -83,16 +83,19 @@ railway domain
 4. Repeated requests above the configured threshold return `429`.
 5. Session history remains available across repeated requests.
 
+Verified on Railway at `https://2a202600127-maitanthanh-day12-production.up.railway.app`:
+
+- `GET /health` returned `200` with `environment=production` and Redis-backed storage.
+- Unauthorized `POST /ask` returned `401`.
+- Authorized `POST /ask` with `X-API-Key: dev-key-change-me-in-production` returned `200`.
+- `GET /sessions/{session_id}` returned `200` and preserved conversation history.
+- `GET /usage/demo` returned `200`.
+- Rate-limit result for `user_id=rateuser` was `200` for requests `1..10`, then `429` on request `11`.
+
 ## Screenshots
-- Pending deployment dashboard screenshot
-- Pending service health screenshot
-- Pending authenticated API test screenshot
+- [Deployment dashboard](screenshots/dashboard.png)
+- [Service health](screenshots/running.png)
+- [Cloud API test](screenshots/test.png)
 
 ## Current Blockers
-- Local Docker verification is complete:
-  - image built successfully
-  - Redis, agent, and Nginx containers started successfully
-  - authenticated and unauthenticated API tests passed
-  - rate limiting passed
-  - Redis-backed session persistence passed
-- No cloud account login has been provided, so the public URL and screenshots are still pending.
+- None. Cloud deployment is live, verification is complete, and screenshots are included in the repository.

@@ -57,9 +57,12 @@
 
 ### Exercise 3.1: Railway deployment
 - Prepared config file: `06-lab-complete/railway.toml`
-- Expected deploy command: `railway up`
-- Public URL: pending actual deployment
-- Screenshot: pending actual deployment
+- Deploy method used: GitHub-connected Railway service with `Root Directory = 06-lab-complete`, `Builder = Dockerfile`, and Railway Redis attached through `REDIS_URL`
+- Public URL: `https://2a202600127-maitanthanh-day12-production.up.railway.app`
+- Screenshots:
+  - `screenshots/dashboard.png`
+  - `screenshots/running.png`
+  - `screenshots/test.png`
 
 ### Platform choice notes
 - Railway or Render is suitable for MVP/demo delivery because setup is fast and infra management is minimal.
@@ -85,6 +88,13 @@
   - `/sessions/{session_id}` returned `200`
   - rate-limit result was `200,200,200,200,200,200,200,200,200,200,429`
   - `/usage/rateuser` returned `{"month":"2026-04","total_cost_usd":0.000135,"request_count":10,"budget_limit_usd":10.0}`
+- Cloud verification completed on Railway at `https://2a202600127-maitanthanh-day12-production.up.railway.app`:
+  - `/health` returned `200`
+  - unauthorized `/ask` returned `401`
+  - authorized `/ask` returned `200`
+  - `/sessions/{session_id}` returned `200`
+  - `/usage/demo` returned `200`
+  - rate-limit result for `user_id=rateuser` was `200` on requests `1..10`, then `429` on request `11`
 
 ### Exercise 4.4: Cost guard implementation
 The final project implements a monthly budget guard in `06-lab-complete/app/cost_guard.py`. It estimates request cost from input and output token counts, stores usage per user, and blocks further requests with HTTP `402` when the configured monthly budget is exceeded. Redis is used when available so usage stays consistent across instances; otherwise it falls back to memory for local development.
@@ -135,4 +145,4 @@ The completed project lives in `06-lab-complete` and includes:
 - `README.md`
 
 ### Remaining blockers before final submission
-1. Public deployment URL and screenshots are pending because no Railway/Render account login has been provided yet.
+1. No functional blockers remain. Final step is only to keep the repository public and submit the GitHub URL.
